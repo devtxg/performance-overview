@@ -15,8 +15,28 @@ const yestStr = () => { const d = new Date(); d.setDate(d.getDate() - 1); return
 const addDaysStr = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return ymdLocal(d); };
 const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 864e5);
 
+// The published feed stores media spend and profit before Facebook tax.
+function facebookTax(date, spend) {
+  return date >= '2026-10-01' ? Number(spend || 0) * 0.03 : 0;
+}
+function dashboardWithFacebookTax(raw) {
+  return {
+    ...raw,
+    overview: raw.overview.map(day => {
+      const tax = facebookTax(day.date, day.meta);
+      return { ...day, facebookTax: tax, totalAds: day.totalAds + tax,
+        totalCost: day.totalCost + tax, profit: day.profit - tax };
+    }),
+    fact: raw.fact.map(row => {
+      const tax = facebookTax(row.Date, row['Meta Spend']);
+      return { ...row, 'Facebook Tax': tax, 'Total Ads Spend': row['Total Ads Spend'] + tax,
+        'Total Cost': row['Total Cost'] + tax, Profit: row.Profit - tax };
+    })
+  };
+}
+
 fetch('./data.json?_=' + Date.now()).then(r => r.json()).then(d => {
-  DATA = d;
+  DATA = dashboardWithFacebookTax(d);
   // Chỉ vẽ ngày ĐẦY ĐỦ: cắt từ min(hôm nay, ngày build). Ngày build (generatedAt) còn dở → loại.
   const today = ymdLocal(new Date());
   const genD = (DATA.generatedAt || '').slice(0, 10);
@@ -89,7 +109,7 @@ const adsFiltered = () => { const r = rangeDates(); return DATA.ads.filter(o => 
 function kpiVals(ov) {
   const sales = sum(ov, salesOf), ads = sum(ov, o => o.totalAds), orders = sum(ov, o => o.orders);
   const fb = sum(ov, o => o.meta), gg = sum(ov, o => o.google), tk = sum(ov, o => o.tiktok), snap = sum(ov, o => o.snapchat || 0), est = sum(ov, o => o.metaEstimated || 0), api = sum(ov, o => o.api), ful = sum(ov, o => o.fulfill), net = sum(ov, o => o.profit);
-  return { orders, sales, ads, fb, gg, tk, snap, est, aov: sales / orders || 0, roas: sales / ads || 0, api, ful, net };
+  return { fbTax: sum(ov, o => o.facebookTax), orders, sales, ads, fb, gg, tk, snap, est, aov: sales / orders || 0, roas: sales / ads || 0, api, ful, net };
 }
 // % thay đổi vs kỳ trước → ▲ xanh (tăng) / ▼ đỏ (giảm)
 function deltaHtml(cur, prev) {
@@ -122,12 +142,13 @@ function renderKPI() {
   const core = [
     ['Total Orders', 'orders', v => v.toLocaleString(), null],
     ['Total Sales', 'sales', usd2, null],
-    ['Total Ads Spend', 'ads', usd2, c => (c.ads / c.sales * 100 || 0).toFixed(1) + '% of sales'],
+    ['Ads incl. FB tax', 'ads', usd2, c => (c.ads / c.sales * 100 || 0).toFixed(1) + '% of sales'],
     ['ROAS', 'roas', v => v.toFixed(2) + 'x', null],
     ['Net Profit', 'net', usd2, c => (c.net / c.sales * 100 || 0).toFixed(1) + '% of sales']
   ];
   const detail = [
-    ['FB Ads', 'fb', usd2, c => (c.fb / c.ads * 100 || 0).toFixed(1) + '% of ads'],
+    ['Facebook tax', 'fbTax', usd2, () => '3% of FB spend from 1 Oct 2026'],
+    ['FB media spend', 'fb', usd2, c => (c.fb / c.ads * 100 || 0).toFixed(1) + '% of ads'],
     ['Google Ads', 'gg', usd2, c => (c.gg / c.ads * 100 || 0).toFixed(1) + '% of ads'],
     ['TikTok', 'tk', usd2, c => (c.tk / c.ads * 100 || 0).toFixed(1) + '% of ads'],
     ['Snapchat', 'snap', usd2, c => (c.snap / c.ads * 100 || 0).toFixed(1) + '% of ads'],
@@ -170,10 +191,10 @@ function vOverview() {
       <span class="seg" id="ovMode"><button data-m="daily" class="${S.mode==='daily'?'on':''}">Daily</button><button data-m="cum" class="${S.mode==='cum'?'on':''}">Cumulative YTD</button></span></div>
       <div class="chartwrap r4"><canvas id="ovChart"></canvas></div></div>
     <div class="panel"><h3>Daily data <span style="font-weight:400;color:var(--muted);font-size:11px">(last 3 cols = cumulative from ${DATA.fromDate}; * Meta spend estimated)</span></h3>
-      <div class="scroll scrollv"><table><thead><tr><th>Date</th><th>Orders</th><th>Sales</th><th>Total Ads</th><th>ROAS</th><th>FB</th><th>Google</th><th>TikTok</th><th>Snapchat</th><th>API</th><th>Fulfill</th><th>Net Profit</th><th>Σ Sales</th><th>Σ Spend</th><th>Σ Net Profit</th></tr></thead><tbody>${
+      <div class="scroll scrollv"><table><thead><tr><th>Date</th><th>Orders</th><th>Sales</th><th>Ads incl. tax</th><th>ROAS</th><th>FB spend</th><th>FB tax</th><th>Google</th><th>TikTok</th><th>Snapchat</th><th>API</th><th>Fulfill</th><th>Net Profit</th><th>Σ Sales</th><th>Σ Spend</th><th>Σ Net Profit</th></tr></thead><tbody>${
         rows.slice().reverse().map(o => { const c = cum[o.date] || {}; const pv = lastDates.indexOf(o.date) >= 0;
           const roas = o.totalAds ? (salesOf(o) / o.totalAds).toFixed(2) + 'x' : '0.00x';
-          return `<tr><td>${pv?'<span class="prov">●</span> ':''}${o.date.slice(5)}${o.metaEstimated ? ' *' : ''}</td><td>${o.orders}</td><td>${k$(salesOf(o))}</td><td>${k$(o.totalAds)}</td><td>${roas}</td><td>${k$(o.meta)}</td><td>${k$(o.google)}</td><td>${k$(o.tiktok)}</td><td>${k$(o.snapchat||0)}</td><td>${k$(o.api)}</td><td>${k$(o.fulfill)}</td><td class="${o.profit<0?'neg':''}">${k$(o.profit)}</td><td>${k$(c.r||0)}</td><td>${k$(c.s||0)}</td><td class="${(c.p||0)<0?'neg':''}">${k$(c.p||0)}</td></tr>`; }).join('')
+          return `<tr><td>${pv?'<span class="prov">●</span> ':''}${o.date.slice(5)}${o.metaEstimated ? ' *' : ''}</td><td>${o.orders}</td><td>${k$(salesOf(o))}</td><td>${k$(o.totalAds)}</td><td>${roas}</td><td>${k$(o.meta)}</td><td>${usd2(o.facebookTax)}</td><td>${k$(o.google)}</td><td>${k$(o.tiktok)}</td><td>${k$(o.snapchat||0)}</td><td>${k$(o.api)}</td><td>${k$(o.fulfill)}</td><td class="${o.profit<0?'neg':''}">${k$(o.profit)}</td><td>${k$(c.r||0)}</td><td>${k$(c.s||0)}</td><td class="${(c.p||0)<0?'neg':''}">${k$(c.p||0)}</td></tr>`; }).join('')
       }</tbody></table></div></div>`;
   document.getElementById('ovMode').addEventListener('click', e => { if (e.target.tagName==='BUTTON'){ S.mode=e.target.dataset.m; vOverview(); }});
   const mk = (lab, arr, col) => ({ label: lab, data: arr, borderColor: col, backgroundColor: col, pointRadius: 0, borderWidth: 2, tension: .3 });
@@ -236,16 +257,18 @@ const mktTabLabel = c => c === 'Google' ? GOOGLE_LETTERS.map(([l, col]) => `<spa
   : c === 'TikTok' ? '<span class="ttk">TikTok</span>' : c;
 // Gom ads theo account + tổng (spend/clicks/impr/platformRevenue).
 function aggByAccount(arr) {
-  const by = {}, tot = { spend: 0, clicks: 0, impr: 0, rev: 0, costOnly: 0 };
+  const by = {}, tot = { spend: 0, tax: 0, clicks: 0, impr: 0, rev: 0, costOnly: 0 };
   arr.forEach(a => { const k = a.account || '(no account)';
-    const g = by[k] || (by[k] = { spend: 0, clicks: 0, impr: 0, rev: 0, costOnly: 0 });
+    const g = by[k] || (by[k] = { spend: 0, tax: 0, clicks: 0, impr: 0, rev: 0, costOnly: 0 });
+    const tax = a.channel === 'Meta' ? facebookTax(a.date, a.spend) : 0;
+    g.tax += tax; tot.tax += tax;
     g.spend += a.spend; g.clicks += a.clicks; g.impr += a.impressions; g.rev += a.platformRevenue;
     if (a.costOnly) g.costOnly += a.spend;
     tot.spend += a.spend; tot.clicks += a.clicks; tot.impr += a.impressions; tot.rev += a.platformRevenue;
     if (a.costOnly) tot.costOnly += a.spend; });
   return { by, tot };
 }
-const adMetrics = g => ({ spend: g.spend, costOnly: g.costOnly, cpc: g.costOnly ? null : g.clicks ? g.spend / g.clicks : null, cpm: g.costOnly ? null : g.impr ? g.spend / g.impr * 1000 : null, roas: g.costOnly ? null : g.spend ? g.rev / g.spend : null, impr: g.impr, ctr: g.impr ? g.clicks / g.impr * 100 : null });
+const adMetrics = g => ({ spend: g.spend, costOnly: g.costOnly, cpc: g.costOnly ? null : g.clicks ? g.spend / g.clicks : null, cpm: g.costOnly ? null : g.impr ? g.spend / g.impr * 1000 : null, roas: g.costOnly ? null : g.spend ? g.rev / (g.spend + g.tax) : null, impr: g.impr, ctr: g.impr ? g.clicks / g.impr * 100 : null });
 // Δ% vs kỳ trước. opt.invert: thấp hơn = tốt (CPC/CPM → giảm xanh); opt.neutral: không phán xét (spend).
 function deltaEl(cur, prev, opt, tag) {
   tag = tag || 'span'; if (prev == null || cur == null) return '';
@@ -294,7 +317,8 @@ function vMarketing() {
       <div class="chartwrap r4"><canvas id="mChart"></canvas></div></div>`;
 
   const missing = ct.costOnly > 0 ? `<div class="panel" style="padding:10px 14px">${ch === 'Meta' ? 'Includes estimated spend for account 595 on 13–14 Nov. ' : 'Spend comes from the manual sheet. '}Channel CPC, CPM and ROAS are unavailable where clicks, impressions or attributed revenue are missing. Blended ROAS and profit include this spend.</div>` : '';
-  document.getElementById('view').innerHTML = subnav + missing + totals + acctPanel + trend;
+  const taxNote = ch === 'Meta' ? '<p class="note">Meta ROAS includes Facebook tax of 3% from 1 Oct 2026. Amount spent, CPC and CPM use media spend.</p>' : '';
+  document.getElementById('view').innerHTML = subnav + taxNote + missing + totals + acctPanel + trend;
   document.getElementById('mktNav').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { S.mkt = b.dataset.c; vMarketing(); } });   // closest: click trúng <span> chữ vẫn nhận
   document.getElementById('mMetric').addEventListener('click', e => { if (e.target.tagName === 'BUTTON') { S.metric = e.target.dataset.k; vMarketing(); } });
 
@@ -382,7 +406,7 @@ function vExplorer() {
   document.getElementById('view').innerHTML = `
     <div class="kpi">
       <div class="card"><p class="l">Σ Revenue (range)</p><p class="v">${usd(sumRev)}</p></div>
-      <div class="card"><p class="l">Σ Total Ads</p><p class="v">${usd(sumAds)}</p></div>
+      <div class="card"><p class="l">Σ Ads incl. FB tax</p><p class="v">${usd(sumAds)}</p></div>
       <div class="card"><p class="l">% Revenue Other (type)</p><p class="v ${other/sumRev>0.1?'warn':'ok'}">${(other/sumRev*100||0).toFixed(1)}%</p></div>
       <div class="card"><p class="l">Provisional</p><p class="v" style="color:var(--amber)">${DATA.provisionalDays} ngày</p></div>
     </div>
@@ -393,10 +417,10 @@ function vExplorer() {
         <select id="fR"><option value="">Recipient: All</option>${recs.map(r=>`<option>${r}</option>`).join('')}</select>
         <input id="fQ" placeholder="Search…" style="flex:1;min-width:120px">
       </div>
-      <div class="scroll"><table><thead><tr><th>Date</th><th>Market</th><th>Type</th><th>Recipient</th><th>Meta</th><th>Google</th><th>TikTok</th><th>Total Ads</th><th>API</th><th>Fulfill</th><th>Fixed</th><th>Total Cost</th><th>Revenue</th><th>Profit</th></tr></thead><tbody id="expRows"></tbody></table></div></div>`;
+      <div class="scroll"><table><thead><tr><th>Date</th><th>Market</th><th>Type</th><th>Recipient</th><th>Meta</th><th>FB tax</th><th>Google</th><th>TikTok</th><th>Total Ads</th><th>API</th><th>Fulfill</th><th>Fixed</th><th>Total Cost</th><th>Revenue</th><th>Profit</th></tr></thead><tbody id="expRows"></tbody></table></div></div>`;
   const draw=()=>{const fm=fM.value,ft=fT.value,fr=fR.value,q=fQ.value.toLowerCase();
     const out=fact.filter(r=>(!fm||r.Market===fm)&&(!ft||r['Product Type']===ft)&&(!fr||r.Recipient===fr)&&(!q||(r.Date+r.Market+r['Product Type']+r.Recipient).toLowerCase().includes(q))).slice(0,400);
-    document.getElementById('expRows').innerHTML=out.map(r=>`<tr><td>${r.Date.slice(5)}</td><td>${r.Market}</td><td>${r['Product Type']}</td><td>${r.Recipient}</td><td>${k$(r['Meta Spend'])}</td><td>${k$(r['Google Spend'])}</td><td>${k$(r['TikTok Spend'])}</td><td>${k$(r['Total Ads Spend'])}</td><td>${k$(r['API Cost'])}</td><td>${k$(r.Fulfillment)}</td><td>${k$(r['Fixed Cost'])}</td><td>${k$(r['Total Cost'])}</td><td>${k$(r.Revenue)}</td><td class="${r.Profit<0?'neg':''}">${k$(r.Profit)}</td></tr>`).join('');};
+    document.getElementById('expRows').innerHTML=out.map(r=>`<tr><td>${r.Date.slice(5)}</td><td>${r.Market}</td><td>${r['Product Type']}</td><td>${r.Recipient}</td><td>${k$(r['Meta Spend'])}</td><td>${usd2(r['Facebook Tax'])}</td><td>${k$(r['Google Spend'])}</td><td>${k$(r['TikTok Spend'])}</td><td>${k$(r['Total Ads Spend'])}</td><td>${k$(r['API Cost'])}</td><td>${k$(r.Fulfillment)}</td><td>${k$(r['Fixed Cost'])}</td><td>${k$(r['Total Cost'])}</td><td>${k$(r.Revenue)}</td><td class="${r.Profit<0?'neg':''}">${k$(r.Profit)}</td></tr>`).join('');};
   ['fM','fT','fR'].forEach(id=>document.getElementById(id).addEventListener('change',draw));
   document.getElementById('fQ').addEventListener('input',draw); draw();
 }
@@ -446,7 +470,7 @@ function vForecast() {
     document.getElementById('fcKpi').innerHTML = [
       `<div class="card"><p class="l">📈 Net Profit (còn lại)</p><p class="v ${t.profit<0?'neg':''}">${usd(t.profit)}</p><p class="p">margin ${(t.margin*100).toFixed(0)}%</p></div>`,
       `<div class="card"><p class="l">💵 Sales (còn lại)</p><p class="v">${usd(t.rev)}</p></div>`,
-      `<div class="card"><p class="l">📊 Ad Spend (còn lại)</p><p class="v">${usd(t.spend)}</p><p class="p">ROAS ${t.roas.toFixed(2)}x</p></div>`,
+      `<div class="card"><p class="l">📊 Ads incl. FB tax (còn lại)</p><p class="v">${usd(t.spend)}</p><p class="p">ROAS ${t.roas.toFixed(2)}x</p></div>`,
       `<div class="card"><p class="l">📦 Fulfill cần chuẩn bị</p><p class="v">${usd(t.fulfill)}</p><p class="p">${(fulfillR*100).toFixed(0)}% revenue</p></div>`,
       `<div class="card"><p class="l">⏳ Tiền cần chuẩn bị</p><p class="v" style="color:var(--amber)">${usd(t.cash)}</p><p class="p">spend + fulfill</p></div>`
     ].join('');
